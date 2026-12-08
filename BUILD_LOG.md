@@ -112,7 +112,7 @@ bodies cap at ~4.5 MB).
 
 ## Verification (2026-12-08, no API keys available at first build)
 
-- `tests/test_smoke.py`: **31/31 pass** (chunking 500/100, PDF parse,
+- `tests/test_smoke.py`: **32/32 pass** (chunking 500/100, PDF parse,
   figure extraction + caption regex, figure matching, paper IDs,
   metadata truncation, score rounding, Gemini embedding normalisation +
   384-dim assertions + long-vector truncation + short-vector rejection +
@@ -136,8 +136,26 @@ bodies cap at ~4.5 MB).
   `hf` flag anymore.
 - Pinecone confirmed alive live: GET `/indexes` and
   GET `/indexes/research-papers` both 200.
-- _(To be filled once the full upload → index → summary → chat flow
-  passes on the live URL.)_
+- Full flow on the live URL (deployment `dpl_EwymiUEkAi9zLkxBe7LKe6ynB7rJ`,
+  test PDF `test-paper.pdf`, 2 pages, 103 words) — all 23:00 IST:
+  - `POST /api/upload` → 200, `paper_id 98deb9323600`, 1 chunk, title
+    detected ("Test Paper: Attention-Based Screening for Grant Proposals").
+  - `POST /api/index_paper` → 200, `{"vectors_upserted": 1}`. Logs:
+    Gemini `gemini-embedding-001:batchEmbedContents` 200, Pinecone
+    `/vectors/upsert` 200, **no 402 anywhere** in the deployment logs.
+  - `POST /api/summary` → 200, full structured summary (one-liner,
+    problem, approach naming the 12-layer transformer + 384-dim
+    vectors, 3 key findings incl. 87% accuracy, limitations, keywords,
+    difficulty Intermediate, field NLP).
+  - `POST /api/chat` ("What methodology did the study use?") → 200.
+    Answer names the transformer encoder with 12 layers, 384-dimensional
+    vectors, attention-based screening, 87% accuracy. 1 source chunk,
+    score 0.5782, correct paper_id. Model `gemini-3.5-flash-lite`,
+    418 tokens in / 212 out, latency ~18.3 s (cold start + Gemini).
+  - `POST /api/search` ("transformer encoder layers") → 200, top hit
+    score 0.6073, chunk 0.
+  - NOTE: the test paper's vector now lives in the shared Pinecone
+    index under `paper_id 98deb9323600` (delete is unwired by design).
 
 ## NOT verified (at first build — needs the env vars in Vercel)
 

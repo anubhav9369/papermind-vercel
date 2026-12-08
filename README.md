@@ -74,7 +74,7 @@ npm install
 npm run dev        # frontend on http://localhost:3000
 npm run typecheck  # tsc --noEmit
 npm run build      # production build
-python -m unittest discover -s tests   # 29 smoke tests (no keys needed)
+python -m unittest discover -s tests   # 32 smoke tests (no keys needed)
 ```
 
 Python API dependencies are pinned in `api/requirements.txt`
