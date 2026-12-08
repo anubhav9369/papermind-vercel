@@ -1,0 +1,11 @@
+# Pinned runtime dependencies for the Vercel Python serverless functions.
+# Ported from the Streamlit app's requirements.txt with the Vercel
+# blockers removed: streamlit, sentence-transformers (+ torch, ~1-2 GB),
+# google-generativeai (imported nowhere) and python-dotenv are NOT needed
+# here and are deliberately excluded.
+# Pins verified to exist on PyPI 2026-12-08. pinecone SDK is NOT used:
+# Pinecone is called via its REST API (api/_lib/rag_pipeline.py), which
+# keeps the bundle small and avoids SDK major-version churn.
+openai==1.102.0
+httpx==0.29.0
+PyMuPDF==1.26.5

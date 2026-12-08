@@ -1,0 +1,99 @@
+# PaperMind — Vercel migration build log
+
+Ported from Streamlit (`anubhav9369/Research-Paper-QA`) to Next.js 14 +
+Vercel Python serverless functions. Built 2026-12-08.
+
+## What changed vs the Streamlit app
+
+| Area | Streamlit | This build |
+|---|---|---|
+| Frontend | Streamlit widgets + ~200-line CSS block | Next.js 14 App Router (TypeScript), CSS ported 1:1, same dark theme |
+| Embeddings | Local `sentence-transformers` + torch (1–2 GB — cannot run on Vercel) | Hugging Face Inference API, SAME model `all-MiniLM-L6-v2` (384-dim, Pinecone index unchanged). Needs `HF_TOKEN` |
+| Vector store | Pinecone SDK, index `research-papers` | Pinecone REST API (no SDK), same index/dimension/metric/region. Needs `PINECONE_API_KEY` |
+| LLM | Groq `llama-3.1-8b-instant` | **Retired by Groq 2026-08-16** → Gemini `gemini-3.5-flash-lite` via Google's OpenAI-compatible endpoint. Needs `GEMINI_API_KEY` |
+| Upload flow | One long Streamlit interaction with `st.status` | Split into short-lived step endpoints (see below) — no single request does the whole pipeline |
+| State | `st.session_state` (papers, chat, figures) | Browser state (React); figures stay in browser memory, as before |
+| Figure matching | Python `find_relevant_figures` (synonym map, 3/1/1 scoring) | Ported verbatim to TypeScript (`app/lib/figures.ts`), runs in the browser |
+
+## Async upload design (why there is no job queue)
+
+Vercel serverless has no durable job store and no cross-request memory,
+so a "job ID + polling" design cannot work without adding a database.
+Instead the pipeline is split into short-lived step endpoints, each
+well inside the function timeout, and the frontend drives them in order
+with the same 4 progress steps the Streamlit app showed:
+
+1. `POST /api/upload` — parse PDF (PyMuPDF text + figures) + chunk
+   (500 words / 100 overlap). Returns `paper_id`, `chunks`,
+   `summary_text` (first 3000 words), `figures`.
+2. `POST /api/index_paper` — embed chunks (HF Inference API, batch 32)
+   + upsert to Pinecone. Returns `vectors_upserted`.
+3. `POST /api/summary` — Gemini structured summary. Returns `summary`.
+4. Chat/search then use `POST /api/chat` (top-5 retrieval + Gemini
+   answer) and `POST /api/search` (top-k ∈ {3,5,8,10}, default 5).
+
+`GET /api/status` reports which of the three services are configured
+(booleans only) so the UI can say so instead of failing cryptically.
+
+PDFs over 4 MB are rejected with a friendly error (Vercel request
+bodies cap at ~4.5 MB).
+
+## Deliberate behaviour preserved (do not "fix" silently)
+
+- Chunk metadata text truncated to the first 1000 chars of each chunk
+  (stored context is ~1/3 of each chunk) — as in the original.
+- `paper_id = md5(filename)[:12]` — filename-only IDs can collide;
+  preserved, pending a product decision.
+- `delete_paper` is NOT wired to "Add Another Paper" — Pinecone vectors
+  accumulate, as in the original.
+- Summary silent-fallback dict (`one_liner: "Summary unavailable"`,
+  `difficulty: "Unknown"`) on any LLM failure — as in the original.
+- `page_count` derived from a form-feed split (usually 1) — as in the
+  original.
+- One SAFETY change: the original deleted and recreated the whole
+  Pinecone index if its dimension was not 384. This build FAILS LOUDLY
+  instead — a serverless function must never delete an index silently.
+  The ready-poll loop also now has a 120 s timeout (the original polled
+  forever).
+
+## Verification (2026-12-08, no API keys available)
+
+- `tests/test_smoke.py`: **24/24 pass** (chunking 500/100, PDF parse,
+  figure extraction + caption regex, figure matching, paper IDs,
+  metadata truncation, score rounding, HF 503-retry + normalisation,
+  Pinecone wrong-dimension refusal + poll timeout, Gemini model +
+  summary fallback, no Groq/LLaMA references in code).
+- `tsc --noEmit`: clean. `npm run build`: success (route `/`, 93.4 kB
+  first load).
+- Local route harness (no keys): `/api/status` → all three services
+  `false`; `/api/upload` on a real 2-page PDF → 200, title detected,
+  1 figure (Fig. 1, caption matched), chunks returned; `/api/index_paper`,
+  `/api/chat`, `/api/search`, `/api/summary` → clean 500 "not configured"
+  errors (no crashes, no stack traces).
+- Local `next start`: landing page serves with hero, Gemini copy, upload
+  dropzone.
+
+## NOT verified (needs the three env vars in Vercel)
+
+- Real Pinecone index liveness (`research-papers` — if the key/index is
+  gone, previously uploaded papers are unrecoverable; they exist nowhere
+  else), HF Inference API embedding values/rate limits, Gemini Q&A +
+  summary end-to-end, full upload → chat → search flow on the live URL,
+  large-PDF behaviour near 4 MB, cold-start latency.
+- The frontend served locally shows the "not configured" banner when
+  keys are missing; on Vercel it will show the same until the env vars
+  are added and the project is redeployed.
+
+## Env vars (names only — set in Vercel Project Settings)
+
+- `PINECONE_API_KEY` — Pinecone key for index `research-papers`
+- `HF_TOKEN` — Hugging Face token (free tier) for Inference API embeddings
+- `GEMINI_API_KEY` — Google AI Studio key (same key as ResumeAI/MediSimplify)
+
+## Follow-ups (not done in this build)
+
+- No auth / per-IP rate limiting on the public API routes.
+- `delete_paper` wiring + paper-ID collision fix (pending decision).
+- Next.js 14.2.18 has a published security advisory (same as the
+  ResumeAI/MediSimplify builds) — upgrade to a patched 14.x when the
+  other two are upgraded.
