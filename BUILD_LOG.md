@@ -9,6 +9,11 @@ Vercel Python serverless functions. Built 2026-12-08.
 |---|---|---|
 | Frontend | Streamlit widgets + ~200-line CSS block | Next.js 14 App Router (TypeScript), CSS ported 1:1, same dark theme |
 | Embeddings | Local `sentence-transformers` + torch (1–2 GB — cannot run on Vercel) | Gemini `gemini-embedding-001` with `outputDimensionality: 384` (Matryoshka), same `GEMINI_API_KEY` as the LLM; Pinecone index unchanged. Was HF Inference API (`all-MiniLM-L6-v2`) until 2026-12-08, then briefly `text-embedding-004` — see §"2026-12-08 embedder switch" below |
+| Vector store | Pinecone SDK, index `research-papers` | Pinecone REST API (no SDK), same index/dimension/metric/region. Needs `PINECONE_API_KEY` |
+| LLM | Groq `llama-3.1-8b-instant` | **Retired by Groq 2026-08-16** → Gemini `gemini-3.5-flash-lite` via Google's OpenAI-compatible endpoint. Needs `GEMINI_API_KEY` |
+| Upload flow | One long Streamlit interaction with `st.status` | Split into short-lived step endpoints (see below) — no single request does the whole pipeline |
+| State | `st.session_state` (papers, chat, figures) | Browser state (React); figures stay in browser memory, as before |
+| Figure matching | Python `find_relevant_figures` (synonym map, 3/1/1 scoring) | Ported verbatim to TypeScript (`app/lib/figures.ts`), runs in the browser |
 
 ## 2026-12-08 embedder switch (HF 402 → Gemini embeddings)
 
@@ -21,38 +26,48 @@ free. Pinecone was confirmed FINE at the same time (GET `/indexes` and
 GET `/indexes/research-papers` both 200 — key valid, index alive). HF was
 not retried and the user was not asked to pay.
 
-Fix (this build): `api/_lib/rag_pipeline.py` — `HFEmbedder` replaced by
+Fix: `api/_lib/rag_pipeline.py` — `HFEmbedder` replaced by
 `GeminiEmbedder`, calling `:batchEmbedContents` on
 `text-embedding-004` with `outputDimensionality: 384` and the
-`x-goog-api-key` header from `GEMINI_API_KEY`. **That model was itself
-dead on arrival: Google shut down `text-embedding-004` on the Gemini API
-on 2026-01-14, and the first live indexing call (2026-12-08 23:07 IST)
-returned HTTP 404 "models/text-embedding-004 is not found for API
-version v1beta" (Vercel runtime logs; Pinecone GETs in the same request
-were 200). Fix applied the same night: `GEMINI_EMBED_MODEL` changed to
-`gemini-embedding-001` (Google's current text embedding model;
-output dimension flexible 128–3072 per Google's docs, 384 requested),
-everything else unchanged. Non-retryable embedding errors are now also
-printed to server logs only (status + first 200 chars of the body), the
-pattern that diagnosed this 404 — the API route still returns only a
-generic message to the client.** `embed_texts` /
+`x-goog-api-key` header from `GEMINI_API_KEY`. `embed_texts` /
 `embed_query` signatures, batch size (32) and return types are unchanged,
-so no call site changed. Response validation asserts every vector is at least 384-dim and
-truncates longer vectors to their first 384 dims (Matryoshka prefix —
-the same truncation `outputDimensionality` performs server-side), because
-the first live call showed the API returning full-length vectors despite
-`outputDimensionality: 384`. A shorter vector still raises.
-`GET /api/status` no longer reports an `hf` flag — it reports
-`pinecone` and `gemini` only. `HF_TOKEN` is no longer read anywhere; the
-variable was left in Vercel untouched. Frontend architecture diagram and
-"not configured" banner updated to match. Retrieval quality may shift
-slightly vs all-MiniLM-L6-v2 (different embedding model, same dimension,
-same index) — not measured against the old model.
-| Vector store | Pinecone SDK, index `research-papers` | Pinecone REST API (no SDK), same index/dimension/metric/region. Needs `PINECONE_API_KEY` |
-| LLM | Groq `llama-3.1-8b-instant` | **Retired by Groq 2026-08-16** → Gemini `gemini-3.5-flash-lite` via Google's OpenAI-compatible endpoint. Needs `GEMINI_API_KEY` |
-| Upload flow | One long Streamlit interaction with `st.status` | Split into short-lived step endpoints (see below) — no single request does the whole pipeline |
-| State | `st.session_state` (papers, chat, figures) | Browser state (React); figures stay in browser memory, as before |
-| Figure matching | Python `find_relevant_figures` (synonym map, 3/1/1 scoring) | Ported verbatim to TypeScript (`app/lib/figures.ts`), runs in the browser |
+so no call site changed. Response validation asserts every vector is at
+least 384-dim and truncates longer vectors to their first 384 dims
+(Matryoshka prefix — the same truncation `outputDimensionality`
+performs server-side), because the first live call showed the API
+returning full-length vectors despite `outputDimensionality: 384`.
+A shorter vector still raises. Non-retryable embedding errors are
+printed to server logs only (status + first 200 chars of the body), the
+pattern that diagnosed the failures below — the API route still returns
+only a generic message to the client. `GET /api/status` no longer
+reports an `hf` flag — it reports `pinecone` and `gemini` only.
+`HF_TOKEN` is no longer read anywhere; the variable was left in Vercel
+untouched. Frontend architecture diagram and "not configured" banner
+updated to match. Retrieval quality may shift slightly vs
+all-MiniLM-L6-v2 (different embedding model, same dimension, same
+index) — not measured against the old model.
+
+**That model was itself dead on arrival.** Google shut down
+`text-embedding-004` on the Gemini API on 2026-01-14, and the first live
+indexing call (2026-12-08 23:07 IST) returned HTTP 404
+"models/text-embedding-004 is not found for API version v1beta" (Vercel
+runtime logs; Pinecone GETs in the same request were 200). Fix applied
+the same night: `GEMINI_EMBED_MODEL` changed to `gemini-embedding-001`
+(Google's current text embedding model; output dimension flexible
+128–3072 per Google's docs, 384 requested), everything else unchanged.
+
+**Second live failure (2026-12-08 ~23:18 IST).** Gemini
+`gemini-embedding-001:batchEmbedContents` returned **200**, but
+`/api/index_paper` still 500'd. Runtime logs for the request showed
+Pinecone GETs 200, Gemini POST 200, then 500 — with no upsert call at
+all. The exception (now logged server-side by `index_paper.py`) was
+httpx `UnsupportedProtocol: Request URL is missing an 'http://' or
+'https://' protocol`: Pinecone's `describe_index` returns a **bare
+hostname** (no scheme) and `PineconeIndex` used it raw, so the upsert
+URL had no protocol. Latent since the first build — indexing never got
+past the embedder before, so it was never exercised live. Fix:
+`PineconeIndex.__init__` now prepends `https://` when the host has no
+scheme (regression test added).
 
 ## Async upload design (why there is no job queue)
 
@@ -65,13 +80,13 @@ with the same 4 progress steps the Streamlit app showed:
 1. `POST /api/upload` — parse PDF (PyMuPDF text + figures) + chunk
    (500 words / 100 overlap). Returns `paper_id`, `chunks`,
    `summary_text` (first 3000 words), `figures`.
-2. `POST /api/index_paper` — embed chunks (Gemini text-embedding-004, batch 32)
+2. `POST /api/index_paper` — embed chunks (Gemini gemini-embedding-001, batch 32)
    + upsert to Pinecone. Returns `vectors_upserted`.
 3. `POST /api/summary` — Gemini structured summary. Returns `summary`.
 4. Chat/search then use `POST /api/chat` (top-5 retrieval + Gemini
    answer) and `POST /api/search` (top-k ∈ {3,5,8,10}, default 5).
 
-`GET /api/status` reports which of the three services are configured
+`GET /api/status` reports which of the two services are configured
 (booleans only) so the UI can say so instead of failing cryptically.
 
 PDFs over 4 MB are rejected with a friendly error (Vercel request
@@ -95,24 +110,34 @@ bodies cap at ~4.5 MB).
   The ready-poll loop also now has a 120 s timeout (the original polled
   forever).
 
-## Verification (2026-12-08, no API keys available)
+## Verification (2026-12-08, no API keys available at first build)
 
-- `tests/test_smoke.py`: **29/29 pass** (chunking 500/100, PDF parse,
+- `tests/test_smoke.py`: **31/31 pass** (chunking 500/100, PDF parse,
   figure extraction + caption regex, figure matching, paper IDs,
   metadata truncation, score rounding, Gemini embedding normalisation +
-  384-dim assertions + wrong-dimension/wrong-count rejection + 503-retry
-  + 402 error surfacing + batch endpoint/request shape, Pinecone
-  wrong-dimension refusal + poll timeout, Gemini model + summary
-  fallback, no Groq/LLaMA references in code).
+  384-dim assertions + long-vector truncation + short-vector rejection +
+  wrong-count rejection + 503-retry + 402 error surfacing + batch
+  endpoint/request shape, Pinecone host-scheme regression test,
+  Pinecone wrong-dimension refusal + poll timeout, Gemini model +
+  summary fallback, no Groq/LLaMA references in code).
 - `tsc --noEmit`: clean. `npm run build`: success (route `/`, 93.4 kB
   first load).
-- Local route harness (no keys): `/api/status` → all three services
+- Local route harness (no keys): `/api/status` → all services
   `false`; `/api/upload` on a real 2-page PDF → 200, title detected,
   1 figure (Fig. 1, caption matched), chunks returned; `/api/index_paper`,
   `/api/chat`, `/api/search`, `/api/summary` → clean 500 "not configured"
   errors (no crashes, no stack traces).
 - Local `next start`: landing page serves with hero, Gemini copy, upload
   dropzone.
+
+## Live verification (2026-12-08, after keys + embedder fix)
+
+- `GET /api/status` (live) → `{"pinecone": true, "gemini": true}` — no
+  `hf` flag anymore.
+- Pinecone confirmed alive live: GET `/indexes` and
+  GET `/indexes/research-papers` both 200.
+- _(To be filled once the full upload → index → summary → chat flow
+  passes on the live URL.)_
 
 ## NOT verified (at first build — needs the env vars in Vercel)
 

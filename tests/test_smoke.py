@@ -296,6 +296,41 @@ class TestGeminiEmbedder(unittest.TestCase):
         self.assertIsInstance(emb, rag_pipeline.GeminiEmbedder)
 
 
+class TestPineconeIndexHost(unittest.TestCase):
+    def test_bare_hostname_gets_https_prepended(self):
+        # Regression test: describe_index returns a bare hostname; the
+        # first live indexing call failed with httpx UnsupportedProtocol
+        # because upsert built a schemeless URL.
+        idx = rag_pipeline.PineconeIndex(
+            "research-papers-abc123.svc.us-east-1.pinecone.io", "k")
+        self.assertTrue(idx.host.startswith("https://"))
+
+        seen = {}
+
+        class Resp:
+            status_code = 200
+            text = "ok"
+
+            def json(self):
+                return {"upsertedCount": 1}
+
+        def fake_post(url, headers=None, json=None):
+            seen["url"] = url
+            return Resp()
+
+        with mock.patch.object(rag_pipeline, "_http") as fake_http:
+            fake_http.post.side_effect = fake_post
+            idx.upsert(vectors=[{"id": "a", "values": [0.1] * 384}])
+        self.assertEqual(
+            seen["url"],
+            "https://research-papers-abc123.svc.us-east-1.pinecone.io"
+            "/vectors/upsert")
+
+    def test_host_with_scheme_left_alone(self):
+        idx = rag_pipeline.PineconeIndex("https://x.pinecone.io/", "k")
+        self.assertEqual(idx.host, "https://x.pinecone.io")
+
+
 class TestPineconeSafety(unittest.TestCase):
     def test_wrong_dimension_refuses_instead_of_deleting(self):
         # The original DELETED the whole index on dimension mismatch.

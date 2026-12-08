@@ -202,7 +202,16 @@ class PineconeIndex:
     shapes used by the original code so the port stays 1:1."""
 
     def __init__(self, host: str, api_key: str):
-        self.host = host.rstrip("/")
+        # Pinecone's describe_index returns a BARE hostname (no scheme),
+        # e.g. "research-papers-xxxx.svc...pinecone.io". httpx refuses a
+        # URL without a protocol ("UnsupportedProtocol: Request URL is
+        # missing an 'http://' or 'https://' protocol") — this bit the
+        # first live indexing call (2026-12-08): embedding succeeded (200)
+        # but the upsert never left the function. Always normalise here.
+        host = host.rstrip("/")
+        if not host.startswith(("http://", "https://")):
+            host = "https://" + host
+        self.host = host
         self.api_key = api_key
 
     def _headers(self):
