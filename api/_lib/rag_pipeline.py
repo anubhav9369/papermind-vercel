@@ -8,8 +8,14 @@
 #    Face Inference API hosting the SAME model, sentence-transformers/
 #    all-MiniLM-L6-v2. That path DIED 2026-12-08: HF now returns HTTP 402
 #    Payment Required for that model (free Inference API no longer serves
-#    it). The embedder is now Google Gemini text-embedding-004 with
-#    outputDimensionality=384 (Matryoshka truncation), using the SAME
+#    it). The embedder was then switched to Google Gemini text-embedding-004
+#    with outputDimensionality=384 — but that model is ALSO dead: Google
+#    shut it down on the Gemini API on 2026-01-14 (requests now 404
+#    "models/text-embedding-004 is not found for API version v1beta",
+#    confirmed in Vercel runtime logs 2026-12-08 23:07 IST). The embedder
+#    is now Gemini gemini-embedding-001 with outputDimensionality=384
+#    (Matryoshka truncation; Google's docs list its output dimension as
+#    flexible 128–3072, recommended 768/1536/3072), using the SAME
 #    GEMINI_API_KEY as the LLM — no new account/key. Vectors stay 384-dim,
 #    so the Pinecone index is unchanged. embed_texts/embed_query keep their
 #    original signatures, batch size (32) and return types (lists of floats).
@@ -40,7 +46,7 @@ import httpx
 
 INDEX_NAME = "research-papers"
 EMBEDDING_DIM = 384
-GEMINI_EMBED_MODEL = "text-embedding-004"
+GEMINI_EMBED_MODEL = "gemini-embedding-001"
 GEMINI_EMBED_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
     f"{GEMINI_EMBED_MODEL}:batchEmbedContents"
@@ -57,7 +63,7 @@ _http = httpx.Client(trust_env=False, timeout=60.0)
 # EMBEDDER — Google Gemini text-embedding-004
 # ─────────────────────────────────────────────
 class GeminiEmbedder:
-    """Thin wrapper around the Gemini embeddings API (text-embedding-004)
+    """Thin wrapper around the Gemini embeddings API (gemini-embedding-001)
     with outputDimensionality=384 (Matryoshka truncation), so vectors stay
     384-dim and the Pinecone index is unchanged. Same interface as the old
     local SentenceTransformer for the call sites in this module."""
@@ -103,6 +109,13 @@ class GeminiEmbedder:
                 )
                 time.sleep(2 ** attempt)  # 1s, 2s, 4s backoff
                 continue
+            # Log the real status + error body to server logs only (never
+            # the client) — this is what diagnosed the text-embedding-004
+            # 404; the API route returns only a generic message.
+            print(
+                f"[Gemini embeddings] HTTP {resp.status_code}: "
+                f"{resp.text[:200]}"
+            )
             raise RuntimeError(
                 f"Gemini embeddings API error {resp.status_code}: "
                 f"{resp.text[:200]}"

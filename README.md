@@ -9,7 +9,7 @@ serverless functions.
 ## How it works
 
 PDF Upload → PyMuPDF text + figure extraction → Chunk (500 words, 100
-overlap) → Gemini `text-embedding-004` (384-dim Matryoshka) →
+overlap) → Gemini `gemini-embedding-001` (384-dim Matryoshka) →
 Pinecone upsert (cosine index `research-papers`) → Query → embed →
 Pinecone top-5 search → retrieved chunks + keyword-matched figures →
 Gemini 3.5 Flash-Lite → grounded answer.
@@ -25,8 +25,11 @@ auto-matched figures), **Figures** (gallery), **Semantic Search**
   Hugging Face Inference API hosting the same model — that path died
   2026-12-08 (HF returns HTTP 402 Payment Required for
   `all-MiniLM-L6-v2`; the free Inference API no longer serves it). They
-  now use Gemini `text-embedding-004` with `outputDimensionality: 384`
-  (Matryoshka truncation), on the same `GEMINI_API_KEY` as the LLM, so
+  then moved to Gemini `text-embedding-004` — which is also dead: Google
+  shut it down on the Gemini API on 2026-01-14 (live calls 404). They
+  now use Gemini `gemini-embedding-001` with `outputDimensionality: 384`
+  (Matryoshka truncation; Google lists its output dimension as flexible
+  128–3072), on the same `GEMINI_API_KEY` as the LLM, so
   vectors stay 384-dim and the Pinecone index is unchanged. Note:
   retrieval quality may shift slightly vs all-MiniLM-L6-v2 — a different
   embedding model, same dimension, same index.
@@ -45,7 +48,7 @@ auto-matched figures), **Figures** (gallery), **Semantic Search**
 | Variable | Purpose |
 |---|---|
 | `PINECONE_API_KEY` | Pinecone key; index `research-papers` (384-dim, cosine, serverless AWS us-east-1) |
-| `GEMINI_API_KEY` | Google AI Studio key for Gemini 3.5 Flash-Lite (LLM) **and** `text-embedding-004` embeddings |
+| `GEMINI_API_KEY` | Google AI Studio key for Gemini 3.5 Flash-Lite (LLM) **and** `gemini-embedding-001` embeddings |
 
 `HF_TOKEN` is no longer used by any code path (HF Inference API died
 2026-12-08, HTTP 402) — the variable can stay in Vercel harmlessly, but

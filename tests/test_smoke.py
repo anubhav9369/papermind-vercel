@@ -251,11 +251,11 @@ class TestGeminiEmbedder(unittest.TestCase):
         with mock.patch.object(rag_pipeline, "_http") as fake_http:
             fake_http.post.side_effect = fake_post
             out = emb.encode(["one", "two"])
-        self.assertIn("text-embedding-004:batchEmbedContents", seen["url"])
+        self.assertIn("gemini-embedding-001:batchEmbedContents", seen["url"])
         self.assertEqual(seen["headers"]["x-goog-api-key"], "fake-key")
         reqs = seen["json"]["requests"]
         self.assertEqual(len(reqs), 2)
-        self.assertEqual(reqs[0]["model"], "models/text-embedding-004")
+        self.assertEqual(reqs[0]["model"], "models/gemini-embedding-001")
         self.assertEqual(reqs[0]["outputDimensionality"], 384)
         self.assertEqual(reqs[0]["content"]["parts"], [{"text": "one"}])
         self.assertEqual(len(out), 2)

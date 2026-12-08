@@ -8,7 +8,7 @@ Vercel Python serverless functions. Built 2026-12-08.
 | Area | Streamlit | This build |
 |---|---|---|
 | Frontend | Streamlit widgets + ~200-line CSS block | Next.js 14 App Router (TypeScript), CSS ported 1:1, same dark theme |
-| Embeddings | Local `sentence-transformers` + torch (1–2 GB — cannot run on Vercel) | Gemini `text-embedding-004` with `outputDimensionality: 384` (Matryoshka), same `GEMINI_API_KEY` as the LLM; Pinecone index unchanged. Was HF Inference API (`all-MiniLM-L6-v2`) until 2026-12-08 — see §"2026-12-08 embedder switch" below |
+| Embeddings | Local `sentence-transformers` + torch (1–2 GB — cannot run on Vercel) | Gemini `gemini-embedding-001` with `outputDimensionality: 384` (Matryoshka), same `GEMINI_API_KEY` as the LLM; Pinecone index unchanged. Was HF Inference API (`all-MiniLM-L6-v2`) until 2026-12-08, then briefly `text-embedding-004` — see §"2026-12-08 embedder switch" below |
 
 ## 2026-12-08 embedder switch (HF 402 → Gemini embeddings)
 
@@ -24,7 +24,18 @@ not retried and the user was not asked to pay.
 Fix (this build): `api/_lib/rag_pipeline.py` — `HFEmbedder` replaced by
 `GeminiEmbedder`, calling `:batchEmbedContents` on
 `text-embedding-004` with `outputDimensionality: 384` and the
-`x-goog-api-key` header from `GEMINI_API_KEY`. `embed_texts` /
+`x-goog-api-key` header from `GEMINI_API_KEY`. **That model was itself
+dead on arrival: Google shut down `text-embedding-004` on the Gemini API
+on 2026-01-14, and the first live indexing call (2026-12-08 23:07 IST)
+returned HTTP 404 "models/text-embedding-004 is not found for API
+version v1beta" (Vercel runtime logs; Pinecone GETs in the same request
+were 200). Fix applied the same night: `GEMINI_EMBED_MODEL` changed to
+`gemini-embedding-001` (Google's current text embedding model;
+output dimension flexible 128–3072 per Google's docs, 384 requested),
+everything else unchanged. Non-retryable embedding errors are now also
+printed to server logs only (status + first 200 chars of the body), the
+pattern that diagnosed this 404 — the API route still returns only a
+generic message to the client.** `embed_texts` /
 `embed_query` signatures, batch size (32) and return types are unchanged,
 so no call site changed. Response validation now asserts every vector is
 exactly 384-dim (a wrong-dimension vector would fail the Pinecone upsert).

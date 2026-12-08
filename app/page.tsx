@@ -602,7 +602,7 @@ export default function Home() {
                 <div className="card" style={{ fontFamily: "'DM Mono', monospace", fontSize: 12, color: "#475569", lineHeight: 2 }}>
                   PDF Upload → PyMuPDF text + figure extraction<br />
                   → Chunk (500 words, 100 overlap)<br />
-                  → Gemini text-embedding-004 · 384-dim Matryoshka (same key as the LLM)<br />
+                  → Gemini gemini-embedding-001 · 384-dim Matryoshka (same key as the LLM)<br />
                   → Pinecone upsert (cosine similarity index)<br />
                   ────────────────────────────────────<br />
                   Query → embed → Pinecone top-K search<br />
