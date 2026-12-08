@@ -142,6 +142,14 @@ def _normalise_embeddings(data, expected_count):
             f"Gemini embeddings API error: {str(data)[:200]}"
         )
     embeddings = data["embeddings"]
+    # Diagnostic (server logs only): record the shape we actually got —
+    # a previous live failure raised here with no visible cause.
+    print(
+        "[Gemini embeddings] response: "
+        f"{len(embeddings)} embeddings, "
+        "first vector dims: "
+        f"{len(embeddings[0].get('values', [])) if embeddings and isinstance(embeddings[0], dict) else 'n/a'}"
+    )
     if len(embeddings) != expected_count:
         raise RuntimeError(
             f"Gemini embeddings API returned {len(embeddings)} embeddings "

@@ -51,7 +51,9 @@ class handler(BaseHTTPRequestHandler):
                 embedder=embedder,
                 index=index,
             )
-        except Exception:
+        except Exception as e:
+            # Server logs only — the client gets the generic message.
+            print(f"[index_paper] {type(e).__name__}: {e}")
             send_error(self, 500, "Embedding/indexing failed. Please retry the upload.")
             return
         send_json(self, 200, {"vectors_upserted": count})
