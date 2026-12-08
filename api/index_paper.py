@@ -1,9 +1,9 @@
 # api/index_paper.py — POST /api/index_paper (pipeline step 3)
 # Body: {paper_id, paper_title, chunks}
-# Embeds the chunks via the HF Inference API (all-MiniLM-L6-v2, 384-dim)
-# and upserts them into the Pinecone index "research-papers".
+# Embeds the chunks via Gemini text-embedding-004 (384-dim) and upserts
+# them into the Pinecone index "research-papers".
 # Returns: {vectors_upserted}
-# Needs HF_TOKEN and PINECONE_API_KEY in the environment.
+# Needs GEMINI_API_KEY and PINECONE_API_KEY in the environment.
 import os
 import sys
 

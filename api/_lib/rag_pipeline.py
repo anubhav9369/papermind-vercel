@@ -4,11 +4,17 @@
 # two changes the audit's Option A requires:
 #
 # 1. EMBEDDINGS — local sentence-transformers/torch (1-2 GB installed) cannot
-#    run in a Vercel serverless function. The embedder is now the Hugging
+#    run in a Vercel serverless function. The embedder was first the Hugging
 #    Face Inference API hosting the SAME model, sentence-transformers/
-#    all-MiniLM-L6-v2, so vectors stay 384-dim and the Pinecone index is
-#    unchanged. embed_texts/embed_query keep their original signatures,
-#    batch size (32) and return types (lists of floats).
+#    all-MiniLM-L6-v2. That path DIED 2026-12-08: HF now returns HTTP 402
+#    Payment Required for that model (free Inference API no longer serves
+#    it). The embedder is now Google Gemini text-embedding-004 with
+#    outputDimensionality=384 (Matryoshka truncation), using the SAME
+#    GEMINI_API_KEY as the LLM — no new account/key. Vectors stay 384-dim,
+#    so the Pinecone index is unchanged. embed_texts/embed_query keep their
+#    original signatures, batch size (32) and return types (lists of floats).
+#    NOTE: retrieval quality may shift slightly vs all-MiniLM-L6-v2 — a
+#    different embedding model, same dimension, same index.
 # 2. PINECONE — the pinecone SDK is replaced by direct calls to Pinecone's
 #    REST API (control plane api.pinecone.io + the index data-plane host),
 #    which keeps the bundle small and avoids SDK major-version churn. The
@@ -34,8 +40,11 @@ import httpx
 
 INDEX_NAME = "research-papers"
 EMBEDDING_DIM = 384
-HF_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-HF_URL = f"https://router.huggingface.co/hf-inference/models/{HF_MODEL}"
+GEMINI_EMBED_MODEL = "text-embedding-004"
+GEMINI_EMBED_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+    f"{GEMINI_EMBED_MODEL}:batchEmbedContents"
+)
 PINECONE_CONTROL_URL = "https://api.pinecone.io"
 
 # trust_env=False: the client must not pick up host proxy variables — a
@@ -45,19 +54,22 @@ _http = httpx.Client(trust_env=False, timeout=60.0)
 
 
 # ─────────────────────────────────────────────
-# EMBEDDER — Hugging Face Inference API
+# EMBEDDER — Google Gemini text-embedding-004
 # ─────────────────────────────────────────────
-class HFEmbedder:
-    """Thin wrapper around the HF Inference API feature-extraction
-    endpoint for all-MiniLM-L6-v2. Same interface as the old local
-    SentenceTransformer for the call sites in this module."""
+class GeminiEmbedder:
+    """Thin wrapper around the Gemini embeddings API (text-embedding-004)
+    with outputDimensionality=384 (Matryoshka truncation), so vectors stay
+    384-dim and the Pinecone index is unchanged. Same interface as the old
+    local SentenceTransformer for the call sites in this module."""
 
-    def __init__(self, token: str):
-        self.token = token
+    def __init__(self, api_key: str):
+        self.api_key = api_key
 
     def encode(self, texts, show_progress_bar=False, batch_size=32):
         """Encode a list of texts. Returns a list of 384-dim vectors
-        (list of lists of floats), batched 32 at a time like the original."""
+        (list of lists of floats), batched 32 at a time like the original.
+        One :batchEmbedContents call per batch (max 100 requests per call
+        per Google's docs; our batches are 32)."""
         vectors = []
         for i in range(0, len(texts), batch_size):
             vectors.extend(self._encode_batch(texts[i:i + batch_size]))
@@ -65,52 +77,74 @@ class HFEmbedder:
 
     def _encode_batch(self, texts):
         last_error = None
-        for attempt in range(4):  # retries cover 503 "model loading" responses
+        for attempt in range(4):  # retries cover 503/429 transient errors
             resp = _http.post(
-                HF_URL,
+                GEMINI_EMBED_URL,
                 headers={
-                    "Authorization": f"Bearer {self.token}",
+                    "x-goog-api-key": self.api_key,
                     "Content-Type": "application/json",
                 },
-                json={"inputs": texts, "options": {"wait_for_model": True}},
+                json={
+                    "requests": [
+                        {
+                            "model": f"models/{GEMINI_EMBED_MODEL}",
+                            "content": {"parts": [{"text": t}]},
+                            "outputDimensionality": EMBEDDING_DIM,
+                        }
+                        for t in texts
+                    ]
+                },
             )
             if resp.status_code == 200:
-                data = resp.json()
-                return _normalise_embeddings(data, len(texts))
+                return _normalise_embeddings(resp.json(), len(texts))
             if resp.status_code in (503, 429):
-                last_error = f"HF Inference API returned {resp.status_code}"
+                last_error = (
+                    f"Gemini embeddings API returned {resp.status_code}"
+                )
                 time.sleep(2 ** attempt)  # 1s, 2s, 4s backoff
                 continue
             raise RuntimeError(
-                f"HF Inference API error {resp.status_code}: "
+                f"Gemini embeddings API error {resp.status_code}: "
                 f"{resp.text[:200]}"
             )
-        raise RuntimeError(f"HF Inference API unavailable: {last_error}")
+        raise RuntimeError(
+            f"Gemini embeddings API unavailable: {last_error}"
+        )
 
 
 def _normalise_embeddings(data, expected_count):
-    """The feature-extraction endpoint returns a list of vectors for a
-    list input ([[384 floats], ...]) and a single vector for a string
-    input ([384 floats]). Normalise to a list of vectors."""
-    if isinstance(data, dict):
-        raise RuntimeError(f"HF Inference API error: {str(data)[:200]}")
-    if not data:
-        raise RuntimeError("HF Inference API returned no embeddings")
-    if isinstance(data[0], (int, float)):
-        data = [data]
-    if len(data) != expected_count:
+    """The :batchEmbedContents endpoint returns
+    {"embeddings": [{"values": [384 floats]}, ...]}. Validate the count
+    and that every vector is exactly 384-dim — a wrong-dimension vector
+    would fail the Pinecone upsert (or worse, silently corrupt the index)."""
+    if not isinstance(data, dict) or "embeddings" not in data:
         raise RuntimeError(
-            f"HF Inference API returned {len(data)} embeddings for "
-            f"{expected_count} inputs"
+            f"Gemini embeddings API error: {str(data)[:200]}"
         )
-    return [list(map(float, v)) for v in data]
+    embeddings = data["embeddings"]
+    if len(embeddings) != expected_count:
+        raise RuntimeError(
+            f"Gemini embeddings API returned {len(embeddings)} embeddings "
+            f"for {expected_count} inputs"
+        )
+    vectors = []
+    for emb in embeddings:
+        values = emb.get("values") if isinstance(emb, dict) else None
+        if values is None or len(values) != EMBEDDING_DIM:
+            raise RuntimeError(
+                "Gemini embeddings API returned a vector with "
+                f"{len(values) if values is not None else 'no'} dimensions, "
+                f"expected {EMBEDDING_DIM}"
+            )
+        vectors.append(list(map(float, values)))
+    return vectors
 
 
 def get_embedder():
-    token = os.getenv("HF_TOKEN")
-    if not token:
-        raise ValueError("HF_TOKEN not set in environment.")
-    return HFEmbedder(token)
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY not set in environment.")
+    return GeminiEmbedder(api_key)
 
 
 def embed_texts(texts: list, embedder) -> list:

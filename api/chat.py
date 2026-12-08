@@ -1,11 +1,11 @@
 # api/chat.py — POST /api/chat
 # Body: {paper_id, question}
-# Embeds the question (HF Inference API), retrieves the top-5 chunks for
+# Embeds the question (Gemini text-embedding-004), retrieves the top-5 chunks for
 # this paper from Pinecone, and answers with Gemini 3.5 Flash-Lite.
 # Returns: {answer, sources, tokens_in, tokens_out, latency_ms, model}
 # Figure matching is done in the browser (figures live in browser state,
 # exactly as the original kept them in Streamlit session state).
-# Needs HF_TOKEN, PINECONE_API_KEY and GEMINI_API_KEY.
+# Needs PINECONE_API_KEY and GEMINI_API_KEY.
 import os
 import sys
 

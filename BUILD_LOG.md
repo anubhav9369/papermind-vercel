@@ -8,7 +8,32 @@ Vercel Python serverless functions. Built 2026-12-08.
 | Area | Streamlit | This build |
 |---|---|---|
 | Frontend | Streamlit widgets + ~200-line CSS block | Next.js 14 App Router (TypeScript), CSS ported 1:1, same dark theme |
-| Embeddings | Local `sentence-transformers` + torch (1–2 GB — cannot run on Vercel) | Hugging Face Inference API, SAME model `all-MiniLM-L6-v2` (384-dim, Pinecone index unchanged). Needs `HF_TOKEN` |
+| Embeddings | Local `sentence-transformers` + torch (1–2 GB — cannot run on Vercel) | Gemini `text-embedding-004` with `outputDimensionality: 384` (Matryoshka), same `GEMINI_API_KEY` as the LLM; Pinecone index unchanged. Was HF Inference API (`all-MiniLM-L6-v2`) until 2026-12-08 — see §"2026-12-08 embedder switch" below |
+
+## 2026-12-08 embedder switch (HF 402 → Gemini embeddings)
+
+All three env vars were confirmed present in Vercel (production) and the
+app redeployed READY (`dpl_13DAWsUopt3nNzbWZYSt9hLjqc1k`), but indexing
+failed: the Hugging Face Inference API returns **HTTP 402 Payment
+Required** on `POST router.huggingface.co/hf-inference/models/
+sentence-transformers/all-MiniLM-L6-v2` — HF no longer serves that model
+free. Pinecone was confirmed FINE at the same time (GET `/indexes` and
+GET `/indexes/research-papers` both 200 — key valid, index alive). HF was
+not retried and the user was not asked to pay.
+
+Fix (this build): `api/_lib/rag_pipeline.py` — `HFEmbedder` replaced by
+`GeminiEmbedder`, calling `:batchEmbedContents` on
+`text-embedding-004` with `outputDimensionality: 384` and the
+`x-goog-api-key` header from `GEMINI_API_KEY`. `embed_texts` /
+`embed_query` signatures, batch size (32) and return types are unchanged,
+so no call site changed. Response validation now asserts every vector is
+exactly 384-dim (a wrong-dimension vector would fail the Pinecone upsert).
+`GET /api/status` no longer reports an `hf` flag — it reports
+`pinecone` and `gemini` only. `HF_TOKEN` is no longer read anywhere; the
+variable was left in Vercel untouched. Frontend architecture diagram and
+"not configured" banner updated to match. Retrieval quality may shift
+slightly vs all-MiniLM-L6-v2 (different embedding model, same dimension,
+same index) — not measured against the old model.
 | Vector store | Pinecone SDK, index `research-papers` | Pinecone REST API (no SDK), same index/dimension/metric/region. Needs `PINECONE_API_KEY` |
 | LLM | Groq `llama-3.1-8b-instant` | **Retired by Groq 2026-08-16** → Gemini `gemini-3.5-flash-lite` via Google's OpenAI-compatible endpoint. Needs `GEMINI_API_KEY` |
 | Upload flow | One long Streamlit interaction with `st.status` | Split into short-lived step endpoints (see below) — no single request does the whole pipeline |
@@ -26,7 +51,7 @@ with the same 4 progress steps the Streamlit app showed:
 1. `POST /api/upload` — parse PDF (PyMuPDF text + figures) + chunk
    (500 words / 100 overlap). Returns `paper_id`, `chunks`,
    `summary_text` (first 3000 words), `figures`.
-2. `POST /api/index_paper` — embed chunks (HF Inference API, batch 32)
+2. `POST /api/index_paper` — embed chunks (Gemini text-embedding-004, batch 32)
    + upsert to Pinecone. Returns `vectors_upserted`.
 3. `POST /api/summary` — Gemini structured summary. Returns `summary`.
 4. Chat/search then use `POST /api/chat` (top-5 retrieval + Gemini
@@ -58,11 +83,13 @@ bodies cap at ~4.5 MB).
 
 ## Verification (2026-12-08, no API keys available)
 
-- `tests/test_smoke.py`: **24/24 pass** (chunking 500/100, PDF parse,
+- `tests/test_smoke.py`: **29/29 pass** (chunking 500/100, PDF parse,
   figure extraction + caption regex, figure matching, paper IDs,
-  metadata truncation, score rounding, HF 503-retry + normalisation,
-  Pinecone wrong-dimension refusal + poll timeout, Gemini model +
-  summary fallback, no Groq/LLaMA references in code).
+  metadata truncation, score rounding, Gemini embedding normalisation +
+  384-dim assertions + wrong-dimension/wrong-count rejection + 503-retry
+  + 402 error surfacing + batch endpoint/request shape, Pinecone
+  wrong-dimension refusal + poll timeout, Gemini model + summary
+  fallback, no Groq/LLaMA references in code).
 - `tsc --noEmit`: clean. `npm run build`: success (route `/`, 93.4 kB
   first load).
 - Local route harness (no keys): `/api/status` → all three services
@@ -73,7 +100,7 @@ bodies cap at ~4.5 MB).
 - Local `next start`: landing page serves with hero, Gemini copy, upload
   dropzone.
 
-## NOT verified (needs the three env vars in Vercel)
+## NOT verified (at first build — needs the env vars in Vercel)
 
 - Real Pinecone index liveness (`research-papers` — if the key/index is
   gone, previously uploaded papers are unrecoverable; they exist nowhere
@@ -87,8 +114,8 @@ bodies cap at ~4.5 MB).
 ## Env vars (names only — set in Vercel Project Settings)
 
 - `PINECONE_API_KEY` — Pinecone key for index `research-papers`
-- `HF_TOKEN` — Hugging Face token (free tier) for Inference API embeddings
-- `GEMINI_API_KEY` — Google AI Studio key (same key as ResumeAI/MediSimplify)
+- `GEMINI_API_KEY` — Google AI Studio key (same key as ResumeAI/MediSimplify) for the LLM **and** embeddings
+- `HF_TOKEN` — NO LONGER USED (HF Inference API died 2026-12-08, HTTP 402). Left in Vercel untouched; nothing reads it.
 
 ## Follow-ups (not done in this build)
 

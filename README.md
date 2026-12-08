@@ -9,7 +9,7 @@ serverless functions.
 ## How it works
 
 PDF Upload → PyMuPDF text + figure extraction → Chunk (500 words, 100
-overlap) → Hugging Face Inference API (`all-MiniLM-L6-v2`, 384-dim) →
+overlap) → Gemini `text-embedding-004` (384-dim Matryoshka) →
 Pinecone upsert (cosine index `research-papers`) → Query → embed →
 Pinecone top-5 search → retrieved chunks + keyword-matched figures →
 Gemini 3.5 Flash-Lite → grounded answer.
@@ -21,9 +21,15 @@ auto-matched figures), **Figures** (gallery), **Semantic Search**
 ## Why the stack changed
 
 - **Embeddings:** local `sentence-transformers` + torch is 1–2 GB and
-  cannot run in a Vercel serverless function. The Hugging Face Inference
-  API hosts the *same* model, so vectors stay 384-dim and the Pinecone
-  index is unchanged.
+  cannot run in a Vercel serverless function. Embeddings first used the
+  Hugging Face Inference API hosting the same model — that path died
+  2026-12-08 (HF returns HTTP 402 Payment Required for
+  `all-MiniLM-L6-v2`; the free Inference API no longer serves it). They
+  now use Gemini `text-embedding-004` with `outputDimensionality: 384`
+  (Matryoshka truncation), on the same `GEMINI_API_KEY` as the LLM, so
+  vectors stay 384-dim and the Pinecone index is unchanged. Note:
+  retrieval quality may shift slightly vs all-MiniLM-L6-v2 — a different
+  embedding model, same dimension, same index.
 - **LLM:** Groq retired `llama-3.1-8b-instant` (2026-08-16). Answers and
   summaries now use Gemini `gemini-3.5-flash-lite` via Google's
   OpenAI-compatible endpoint — the same key as the ResumeAI and
@@ -39,12 +45,13 @@ auto-matched figures), **Figures** (gallery), **Semantic Search**
 | Variable | Purpose |
 |---|---|
 | `PINECONE_API_KEY` | Pinecone key; index `research-papers` (384-dim, cosine, serverless AWS us-east-1) |
-| `HF_TOKEN` | Hugging Face token (free tier) for Inference API embeddings |
-| `GEMINI_API_KEY` | Google AI Studio key for Gemini 3.5 Flash-Lite |
+| `GEMINI_API_KEY` | Google AI Studio key for Gemini 3.5 Flash-Lite (LLM) **and** `text-embedding-004` embeddings |
 
-Add all three, then redeploy. `GET /api/status` shows which are set
-(booleans only). Without them the UI shows a "not configured" banner
-and uploads/chat fail with a clear error.
+`HF_TOKEN` is no longer used by any code path (HF Inference API died
+2026-12-08, HTTP 402) — the variable can stay in Vercel harmlessly, but
+nothing reads it. Add the two keys above, then redeploy. `GET /api/status`
+shows which are set (booleans only). Without them the UI shows a "not
+configured" banner and uploads/chat fail with a clear error.
 
 ## API routes
 
@@ -64,7 +71,7 @@ npm install
 npm run dev        # frontend on http://localhost:3000
 npm run typecheck  # tsc --noEmit
 npm run build      # production build
-python -m unittest discover -s tests   # 24 smoke tests (no keys needed)
+python -m unittest discover -s tests   # 29 smoke tests (no keys needed)
 ```
 
 Python API dependencies are pinned in `api/requirements.txt`

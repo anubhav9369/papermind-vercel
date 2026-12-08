@@ -2,7 +2,7 @@
 Run from the build folder: /tmp/papermind-venv/bin/python -m unittest discover -s tests -v
 Covers the ported logic that can be verified without API keys:
 PDF parsing, chunking, figure extraction/matching, RAG helpers,
-HF embedding normalisation (mocked HTTP), Pinecone safety behaviour
+Gemini embedding normalisation (mocked HTTP), Pinecone safety behaviour
 (mocked control plane), and the Gemini LLM switch (mocked client).
 Nothing here touches the network or any real API key.
 """
@@ -176,15 +176,27 @@ class TestUpsertAndSearch(unittest.TestCase):
         self.assertEqual(idx.seen_filter, {"paper_id": {"$eq": "abc123"}})
 
 
-class TestHFEmbedder(unittest.TestCase):
-    def test_normalise_list_and_single(self):
-        self.assertEqual(
-            rag_pipeline._normalise_embeddings([[0.1] * 384, [0.2] * 384], 2),
-            [[0.1] * 384, [0.2] * 384],
-        )
-        self.assertEqual(
-            rag_pipeline._normalise_embeddings([0.1] * 384, 1), [[0.1] * 384]
-        )
+class TestGeminiEmbedder(unittest.TestCase):
+    def _gemini_resp(self, vectors):
+        return {"embeddings": [{"values": v} for v in vectors]}
+
+    def test_normalise_batch_and_count(self):
+        out = rag_pipeline._normalise_embeddings(
+            self._gemini_resp([[0.1] * 384, [0.2] * 384]), 2)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(len(out[0]), 384)
+        self.assertEqual(len(out[1]), 384)
+
+    def test_normalise_rejects_wrong_dimension(self):
+        # A 768-dim vector must never reach Pinecone (index is 384-dim).
+        with self.assertRaises(RuntimeError):
+            rag_pipeline._normalise_embeddings(
+                self._gemini_resp([[0.1] * 768]), 1)
+
+    def test_normalise_rejects_wrong_count(self):
+        with self.assertRaises(RuntimeError):
+            rag_pipeline._normalise_embeddings(
+                self._gemini_resp([[0.1] * 384]), 2)
 
     def test_normalise_error_dict_raises(self):
         with self.assertRaises(RuntimeError):
@@ -206,20 +218,73 @@ class TestHFEmbedder(unittest.TestCase):
             calls["n"] += 1
             if calls["n"] < 3:
                 return Resp(503, {"error": "loading"})
-            return Resp(200, [[0.5] * 384])
+            return Resp(200, self._gemini_resp([[0.5] * 384]))
 
-        emb = rag_pipeline.HFEmbedder("fake-token")
+        emb = rag_pipeline.GeminiEmbedder("fake-key")
         with mock.patch.object(rag_pipeline, "_http") as fake_http, \
                 mock.patch.object(rag_pipeline.time, "sleep", lambda s: None):
             fake_http.post.side_effect = fake_post
             out = emb.encode(["hello world"])
         self.assertEqual(calls["n"], 3)
         self.assertEqual(out, [[0.5] * 384])
+        self.assertEqual(len(out[0]), 384)
 
-    def test_get_embedder_requires_token(self):
+    def test_encode_uses_batch_endpoint_and_384_dim(self):
+        seen = {}
+        payload = {"embeddings": [{"values": [0.25] * 384},
+                                   {"values": [0.75] * 384}]}
+
+        class Resp:
+            status_code = 200
+            text = "ok"
+
+            def json(self):
+                return payload
+
+        def fake_post(url, headers=None, json=None):
+            seen["url"] = url
+            seen["headers"] = headers
+            seen["json"] = json
+            return Resp()
+
+        emb = rag_pipeline.GeminiEmbedder("fake-key")
+        with mock.patch.object(rag_pipeline, "_http") as fake_http:
+            fake_http.post.side_effect = fake_post
+            out = emb.encode(["one", "two"])
+        self.assertIn("text-embedding-004:batchEmbedContents", seen["url"])
+        self.assertEqual(seen["headers"]["x-goog-api-key"], "fake-key")
+        reqs = seen["json"]["requests"]
+        self.assertEqual(len(reqs), 2)
+        self.assertEqual(reqs[0]["model"], "models/text-embedding-004")
+        self.assertEqual(reqs[0]["outputDimensionality"], 384)
+        self.assertEqual(reqs[0]["content"]["parts"], [{"text": "one"}])
+        self.assertEqual(len(out), 2)
+        self.assertTrue(all(len(v) == 384 for v in out))
+
+    def test_encode_non_retryable_error_raises(self):
+        class Resp:
+            status_code = 402
+            text = "Payment Required"
+
+            def json(self):
+                return {}
+
+        emb = rag_pipeline.GeminiEmbedder("fake-key")
+        with mock.patch.object(rag_pipeline, "_http") as fake_http:
+            fake_http.post.return_value = Resp()
+            with self.assertRaises(RuntimeError) as ctx:
+                emb.encode(["hello"])
+        self.assertIn("402", str(ctx.exception))
+
+    def test_get_embedder_requires_gemini_key(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(ValueError):
                 rag_pipeline.get_embedder()
+
+    def test_get_embedder_uses_gemini_key(self):
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}):
+            emb = rag_pipeline.get_embedder()
+        self.assertIsInstance(emb, rag_pipeline.GeminiEmbedder)
 
 
 class TestPineconeSafety(unittest.TestCase):

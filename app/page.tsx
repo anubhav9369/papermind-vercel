@@ -46,7 +46,6 @@ interface PaperState {
 
 interface ServiceStatus {
   pinecone: boolean;
-  hf: boolean;
   gemini: boolean;
 }
 
@@ -121,7 +120,7 @@ export default function Home() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, chatBusy]);
 
-  const servicesReady = status ? status.pinecone && status.hf && status.gemini : null;
+  const servicesReady = status ? status.pinecone && status.gemini : null;
 
   async function processPaper() {
     if (!file || processing) return;
@@ -265,9 +264,8 @@ export default function Home() {
               <>
                 {" — "}
                 {!status.pinecone && "Pinecone "}
-                {!status.hf && "Hugging Face "}
                 {!status.gemini && "Gemini "}
-                API key{!status.pinecone && !status.hf && !status.gemini ? "s are" : " is"} missing
+                API key{!status.pinecone && !status.gemini ? "s are" : " is"} missing
                 in Vercel environment variables. Uploads and chat will fail until they are added.
               </>
             )}
@@ -604,7 +602,7 @@ export default function Home() {
                 <div className="card" style={{ fontFamily: "'DM Mono', monospace", fontSize: 12, color: "#475569", lineHeight: 2 }}>
                   PDF Upload → PyMuPDF text + figure extraction<br />
                   → Chunk (500 words, 100 overlap)<br />
-                  → HF Inference API · all-MiniLM-L6-v2 (384 dimensions)<br />
+                  → Gemini text-embedding-004 · 384-dim Matryoshka (same key as the LLM)<br />
                   → Pinecone upsert (cosine similarity index)<br />
                   ────────────────────────────────────<br />
                   Query → embed → Pinecone top-K search<br />

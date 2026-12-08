@@ -2,7 +2,7 @@
 # Body: {paper_id, query, top_k} — top_k in {3, 5, 8, 10}, default 5.
 # Embeds the query and returns the top-k matching chunks for this paper.
 # Returns: {results: [{text, score, paper_title, paper_id, chunk_index}]}
-# Needs HF_TOKEN and PINECONE_API_KEY.
+# Needs GEMINI_API_KEY and PINECONE_API_KEY.
 import os
 import sys
 
