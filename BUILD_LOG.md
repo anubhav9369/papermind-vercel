@@ -37,8 +37,11 @@ printed to server logs only (status + first 200 chars of the body), the
 pattern that diagnosed this 404 — the API route still returns only a
 generic message to the client.** `embed_texts` /
 `embed_query` signatures, batch size (32) and return types are unchanged,
-so no call site changed. Response validation now asserts every vector is
-exactly 384-dim (a wrong-dimension vector would fail the Pinecone upsert).
+so no call site changed. Response validation asserts every vector is at least 384-dim and
+truncates longer vectors to their first 384 dims (Matryoshka prefix —
+the same truncation `outputDimensionality` performs server-side), because
+the first live call showed the API returning full-length vectors despite
+`outputDimensionality: 384`. A shorter vector still raises.
 `GET /api/status` no longer reports an `hf` flag — it reports
 `pinecone` and `gemini` only. `HF_TOKEN` is no longer read anywhere; the
 variable was left in Vercel untouched. Frontend architecture diagram and

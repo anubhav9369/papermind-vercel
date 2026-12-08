@@ -187,11 +187,20 @@ class TestGeminiEmbedder(unittest.TestCase):
         self.assertEqual(len(out[0]), 384)
         self.assertEqual(len(out[1]), 384)
 
-    def test_normalise_rejects_wrong_dimension(self):
-        # A 768-dim vector must never reach Pinecone (index is 384-dim).
+    def test_normalise_truncates_longer_vector_to_384(self):
+        # Matryoshka prefix truncation: a 768-dim vector is cut to its
+        # first 384 dims (exactly what outputDimensionality does).
+        out = rag_pipeline._normalise_embeddings(
+            self._gemini_resp([[0.1] * 768]), 1)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(len(out[0]), 384)
+        self.assertEqual(out[0], [0.1] * 384)
+
+    def test_normalise_rejects_shorter_vector(self):
+        # A vector shorter than 384 cannot be padded honestly.
         with self.assertRaises(RuntimeError):
             rag_pipeline._normalise_embeddings(
-                self._gemini_resp([[0.1] * 768]), 1)
+                self._gemini_resp([[0.1] * 128]), 1)
 
     def test_normalise_rejects_wrong_count(self):
         with self.assertRaises(RuntimeError):

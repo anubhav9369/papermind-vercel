@@ -127,9 +127,16 @@ class GeminiEmbedder:
 
 def _normalise_embeddings(data, expected_count):
     """The :batchEmbedContents endpoint returns
-    {"embeddings": [{"values": [384 floats]}, ...]}. Validate the count
-    and that every vector is exactly 384-dim — a wrong-dimension vector
-    would fail the Pinecone upsert (or worse, silently corrupt the index)."""
+    {"embeddings": [{"values": [N floats]}, ...]}. Validate the count.
+    Vectors are expected 384-dim (outputDimensionality=384), but the API
+    may return the full-length vector instead (e.g. 3072-dim) if it does
+    not honour the requested size: in that case truncate to the first 384
+    dims. That is exactly what outputDimensionality does server-side —
+    gemini-embedding-001 uses Matryoshka Representation Learning, so the
+    prefix of a longer vector IS the truncated embedding. A vector
+    SHORTER than 384-dim cannot be padded honestly, so that still raises.
+    Received dimensions are logged (server logs only) so a mismatch is
+    diagnosable."""
     if not isinstance(data, dict) or "embeddings" not in data:
         raise RuntimeError(
             f"Gemini embeddings API error: {str(data)[:200]}"
@@ -143,13 +150,21 @@ def _normalise_embeddings(data, expected_count):
     vectors = []
     for emb in embeddings:
         values = emb.get("values") if isinstance(emb, dict) else None
-        if values is None or len(values) != EMBEDDING_DIM:
+        if values is None:
+            raise RuntimeError(
+                "Gemini embeddings API returned an embedding with no values"
+            )
+        if len(values) < EMBEDDING_DIM:
             raise RuntimeError(
                 "Gemini embeddings API returned a vector with "
-                f"{len(values) if values is not None else 'no'} dimensions, "
-                f"expected {EMBEDDING_DIM}"
+                f"{len(values)} dimensions, expected {EMBEDDING_DIM}"
             )
-        vectors.append(list(map(float, values)))
+        if len(values) != EMBEDDING_DIM:
+            print(
+                f"[Gemini embeddings] truncating {len(values)}-dim vector "
+                f"to {EMBEDDING_DIM} dims (Matryoshka prefix)"
+            )
+        vectors.append(list(map(float, values[:EMBEDDING_DIM])))
     return vectors
 
 
